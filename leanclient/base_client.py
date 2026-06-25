@@ -5,6 +5,7 @@ import os
 import subprocess
 import threading
 import urllib.parse
+from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
@@ -25,6 +26,7 @@ IGNORED_METHODS = {
 ENABLE_LEANCLIENT_HISTORY = (
     os.getenv("ENABLE_LEANCLIENT_HISTORY", "false").lower() == "true"
 )
+STDERR_HISTORY_LIMIT = 100
 
 
 class BaseLeanLSPClient:
@@ -43,6 +45,8 @@ class BaseLeanLSPClient:
         self.request_id = 0  # Counter for generating unique request IDs
         self.enable_history = ENABLE_LEANCLIENT_HISTORY
         self.history = []  # List of requests/responses sent/received from the server
+        self._stderr_lines: deque[str] = deque(maxlen=STDERR_HISTORY_LIMIT)
+        self._stderr_lock = threading.Lock()
 
         if initial_build:
             self.build_project(get_cache=not prevent_cache_get)
@@ -63,12 +67,14 @@ class BaseLeanLSPClient:
             cwd=self.project_path,
             stdout=subprocess.PIPE,
             stdin=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
         )
         assert self.process.stdin is not None
         assert self.process.stdout is not None
+        assert self.process.stderr is not None
         self.stdin = self.process.stdin
         self.stdout = self.process.stdout
+        self.stderr = self.process.stderr
 
         # Asyncio infrastructure for non-blocking requests
         self._loop = asyncio.new_event_loop()
@@ -92,6 +98,17 @@ class BaseLeanLSPClient:
             daemon=True,
         )
         self._stdout_thread.start()
+
+        # Drain stderr continuously so Lean cannot block on a full pipe, while
+        # retaining recent server failures for callers that need to explain a
+        # fatal file-progress notification.
+        self._stderr_thread_stop_event = threading.Event()
+        self._stderr_thread = threading.Thread(
+            target=self._read_stderr_loop,
+            args=(self._stderr_thread_stop_event,),
+            daemon=True,
+        )
+        self._stderr_thread.start()
 
         # RPC session management for widgets
         self._rpc_sessions: dict[str, str] = {}  # uri -> sessionId
@@ -164,10 +181,13 @@ class BaseLeanLSPClient:
             self.process.kill()
             self.process.wait()
 
-        # Signal stdout thread to stop and stop event loop
+        # Signal output threads to stop and stop event loop
         self._stdout_thread_stop_event.set()
+        self._stderr_thread_stop_event.set()
         if self._loop and self._loop.is_running():
             self._loop.call_soon_threadsafe(self._loop.stop)
+
+        self._stderr_thread.join(timeout=0.5)
 
         # Close event loop (wait a moment for it to stop gracefully)
         if self._loop and not self._loop.is_closed():
@@ -328,6 +348,32 @@ class BaseLeanLSPClient:
             for future in pending:
                 if not future.done():
                     self._loop.call_soon_threadsafe(future.set_exception, err)
+
+    def _read_stderr_loop(self, stop_event: threading.Event) -> None:
+        """Drain Lean server stderr and retain a bounded recent history."""
+        while not stop_event.is_set():
+            try:
+                line = self.stderr.readline()
+            except (EOFError, ValueError):
+                break
+
+            if not line:
+                break
+
+            decoded = line.decode("utf-8", errors="replace").rstrip()
+            if not decoded:
+                continue
+            with self._stderr_lock:
+                self._stderr_lines.append(decoded)
+            logger.debug("Lean LSP stderr: %s", decoded)
+
+    def _get_recent_stderr(self, max_lines: int = 20) -> str:
+        """Return recent Lean server stderr for explaining fatal failures."""
+        if max_lines < 1:
+            raise ValueError("max_lines must be at least 1")
+        with self._stderr_lock:
+            lines = list(self._stderr_lines)[-max_lines:]
+        return "\n".join(lines)
 
     def _write_message(self, message: dict) -> None:
         """Serialize and write a JSON-RPC message to the server's stdin.

@@ -1,5 +1,9 @@
 """Unit tests for BaseLeanLSPClient."""
 
+import threading
+from collections import deque
+from io import BytesIO
+
 import pytest
 
 from leanclient.base_client import BaseLeanLSPClient
@@ -52,3 +56,34 @@ def test_get_env_as_string(base_client):
     env = base_client.get_env(return_dict=False)
     assert isinstance(env, str)
     assert "LEAN=" in env or "ELAN=" in env
+
+
+@pytest.mark.unit
+def test_get_recent_stderr_returns_bounded_tail() -> None:
+    client = object.__new__(BaseLeanLSPClient)
+    client._stderr_lines = deque(["first", "second", "third"], maxlen=100)
+    client._stderr_lock = threading.Lock()
+
+    assert client._get_recent_stderr(max_lines=2) == "second\nthird"
+
+
+@pytest.mark.unit
+def test_get_recent_stderr_rejects_empty_limit() -> None:
+    client = object.__new__(BaseLeanLSPClient)
+    client._stderr_lines = deque(maxlen=100)
+    client._stderr_lock = threading.Lock()
+
+    with pytest.raises(ValueError, match="max_lines must be at least 1"):
+        client._get_recent_stderr(max_lines=0)
+
+
+@pytest.mark.unit
+def test_read_stderr_loop_retains_decoded_lines() -> None:
+    client = object.__new__(BaseLeanLSPClient)
+    client.stderr = BytesIO(b"first line\nsecond line\n")
+    client._stderr_lines = deque(maxlen=100)
+    client._stderr_lock = threading.Lock()
+
+    client._read_stderr_loop(threading.Event())
+
+    assert client._get_recent_stderr() == "first line\nsecond line"

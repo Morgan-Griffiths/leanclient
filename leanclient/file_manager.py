@@ -832,11 +832,20 @@ class LSPFileManager(BaseLeanLSPClient):
 
             # Only return generic fatal error if we truly have no diagnostics after waiting
             if state.fatal_error:
+                message = "leanclient: Received LeanFileProgressKind.fatalError."
+                stderr = self._get_recent_stderr()
+                if stderr:
+                    message = f"{message}\nLean server stderr:\n{stderr}"
                 return DiagnosticsResult(
                     success=False,
                     diagnostics=[
                         {
-                            "message": "leanclient: Received LeanFileProgressKind.fatalError."
+                            "severity": 1,
+                            "message": message,
+                            "range": {
+                                "start": {"line": 0, "character": 0},
+                                "end": {"line": 0, "character": 0},
+                            },
                         }
                     ],
                     timed_out=not wait_completed,

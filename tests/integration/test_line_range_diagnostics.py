@@ -213,6 +213,9 @@ class MockFileManager(LSPFileManager):
         self._recently_closed = set()
         self._setup_global_handlers = Mock()
 
+    def _get_recent_stderr(self, max_lines=20):
+        return ""
+
 
 @pytest.fixture
 def mock_file_manager():
@@ -263,6 +266,30 @@ def test_get_diagnostics_fatal_error_no_diagnostics(mock_file_manager):
 
     assert len(result) == 1
     assert "fatalError" in result[0]["message"]
+    assert result[0]["severity"] == 1
+    assert result[0]["range"]["start"] == {"line": 0, "character": 0}
+
+
+def test_get_diagnostics_fatal_error_includes_lean_stderr(mock_file_manager):
+    """Fatal file progress preserves the Lean server's concrete failure."""
+    state = FileState(
+        uri="file:///test.lean",
+        content="test",
+        fatal_error=True,
+        diagnostics=[],
+        complete=True,
+        diagnostics_version=0,
+    )
+    mock_file_manager.opened_files["test.lean"] = state
+    mock_file_manager._get_recent_stderr = Mock(
+        return_value="failed to read file 'Dependency.olean', incompatible header"
+    )
+
+    with patch.object(mock_file_manager, "_opened_files_lock"):
+        result = mock_file_manager.get_diagnostics("test.lean")
+
+    assert len(result) == 1
+    assert "incompatible header" in result[0]["message"]
 
 
 def test_get_diagnostics_with_range_filters(mock_file_manager):
