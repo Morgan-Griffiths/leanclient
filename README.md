@@ -96,6 +96,42 @@ imported_by = client.get_module_imported_by(module)
 print(f"Module is imported by {len(imported_by)} other modules")
 ```
 
+### Language-server options
+
+Use `server_options` to pass Lean `-Dname=value` options to the `lake serve`
+process owned by a client:
+
+```python
+client = lc.LeanLSPClient(
+    PROJECT_PATH,
+    server_options={
+        "weak.linter.style.header": False,
+        "maxHeartbeats": 400000,
+    },
+)
+```
+
+Option names are strings and values may be booleans, integers, or strings.
+Booleans are rendered as lowercase `true` or `false`. The options apply to all
+files opened by that client, so create a separate client when two workloads need
+different language-server configurations. This changes Lean elaboration itself;
+it is not a post-processing filter for returned diagnostics.
+
+Use `server_arguments` and `server_env` for external source trees that are
+compiled against a Lake project but do not live under its directory:
+
+```python
+client = lc.LeanLSPClient(
+    PROJECT_PATH,
+    server_arguments=["--root=/path/to/theory"],
+    server_env={"LEAN_PATH": "/path/to/theory"},
+)
+```
+
+Arguments are passed after `lake serve --`; environment additions are merged
+into the server process environment. Absolute file paths may then be opened by
+the client without forcing them into the project directory.
+
 ### Implemented LSP Interactions
 
 See the [documentation](https://leanclient.readthedocs.io) for more information on:

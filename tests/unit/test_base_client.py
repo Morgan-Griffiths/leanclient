@@ -6,7 +6,65 @@ from io import BytesIO
 
 import pytest
 
-from leanclient.base_client import BaseLeanLSPClient
+from leanclient.base_client import BaseLeanLSPClient, _server_command
+
+
+@pytest.mark.unit
+def test_server_command_formats_options() -> None:
+    assert _server_command(
+        {
+            "pp.universes": "true",
+            "maxHeartbeats": 200000,
+            "autoImplicit": False,
+        }
+    ) == [
+        "lake",
+        "serve",
+        "--",
+        "-Dserver.reportDelayMs=0",
+        "-DautoImplicit=false",
+        "-DmaxHeartbeats=200000",
+        "-Dpp.universes=true",
+    ]
+
+
+@pytest.mark.unit
+def test_server_command_formats_arguments_before_options() -> None:
+    assert _server_command({"autoImplicit": False}, ["--root=/tmp/theory"]) == [
+        "lake",
+        "serve",
+        "--",
+        "--root=/tmp/theory",
+        "-Dserver.reportDelayMs=0",
+        "-DautoImplicit=false",
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("argument", ["", "bad\x00arg"])
+def test_server_command_rejects_invalid_arguments(argument: str) -> None:
+    with pytest.raises(ValueError, match="server arguments"):
+        _server_command(server_arguments=[argument])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ["", " bad", "bad ", "bad name", "bad=name"])
+def test_server_command_rejects_invalid_names(name: str) -> None:
+    with pytest.raises(ValueError, match="server option names"):
+        _server_command({name: True})
+
+
+@pytest.mark.unit
+def test_server_command_rejects_invalid_values() -> None:
+    with pytest.raises(TypeError, match="must have a bool, int, or str value"):
+        _server_command({"option": object()})  # type: ignore[dict-item]
+
+
+@pytest.mark.unit
+def test_server_command_allows_report_delay_override() -> None:
+    command = _server_command({"server.reportDelayMs": 100})
+    assert command.count("-Dserver.reportDelayMs=100") == 1
+    assert "-Dserver.reportDelayMs=0" not in command
 
 
 @pytest.mark.unit

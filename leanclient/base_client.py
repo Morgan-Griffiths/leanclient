@@ -6,6 +6,7 @@ import subprocess
 import threading
 import urllib.parse
 from collections import deque
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Callable
 
@@ -27,6 +28,47 @@ ENABLE_LEANCLIENT_HISTORY = (
     os.getenv("ENABLE_LEANCLIENT_HISTORY", "false").lower() == "true"
 )
 STDERR_HISTORY_LIMIT = 100
+ServerOptionValue = bool | int | str
+
+
+def _server_command(
+    server_options: Mapping[str, ServerOptionValue] | None = None,
+    server_arguments: Sequence[str] | None = None,
+) -> list[str]:
+    """Build the ``lake serve`` command with validated Lean arguments and options."""
+    command = ["lake", "serve", "--"]
+    for argument in server_arguments or ():
+        if not isinstance(argument, str) or not argument or "\x00" in argument:
+            raise ValueError(
+                "server arguments must be non-empty strings without NUL bytes"
+            )
+        command.append(argument)
+    rendered_options: dict[str, str] = {}
+    for name, value in (server_options or {}).items():
+        if (
+            not isinstance(name, str)
+            or not name
+            or any(character.isspace() for character in name)
+            or "=" in name
+        ):
+            raise ValueError(
+                "server option names must be non-empty strings without whitespace or '='"
+            )
+        if isinstance(value, bool):
+            rendered_value = str(value).lower()
+        elif isinstance(value, (int, str)):
+            rendered_value = str(value)
+        else:
+            raise TypeError(
+                f"server option '{name}' must have a bool, int, or str value"
+            )
+        rendered_options[name] = rendered_value
+
+    if "server.reportDelayMs" not in rendered_options:
+        command.append("-Dserver.reportDelayMs=0")
+    for name, rendered_value in sorted(rendered_options.items()):
+        command.append(f"-D{name}={rendered_value}")
+    return command
 
 
 class BaseLeanLSPClient:
@@ -40,8 +82,14 @@ class BaseLeanLSPClient:
         project_path: str,
         initial_build: bool = False,
         prevent_cache_get: bool = False,
+        server_options: Mapping[str, ServerOptionValue] | None = None,
+        server_arguments: Sequence[str] | None = None,
+        server_env: Mapping[str, str] | None = None,
     ):
         self.project_path = Path(project_path).resolve()
+        self.server_options = dict(server_options or {})
+        self.server_arguments = tuple(server_arguments or ())
+        self.server_env = dict(server_env or {})
         self.request_id = 0  # Counter for generating unique request IDs
         self.enable_history = ENABLE_LEANCLIENT_HISTORY
         self.history = []  # List of requests/responses sent/received from the server
@@ -63,11 +111,12 @@ class BaseLeanLSPClient:
         # Run the lean4 language server in a subprocess
         # -Dserver.reportDelayMs=0 bc we don't need debouncing
         self.process = subprocess.Popen(
-            ["lake", "serve", "--", "-Dserver.reportDelayMs=0"],
+            _server_command(self.server_options, self.server_arguments),
             cwd=self.project_path,
             stdout=subprocess.PIPE,
             stdin=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            env=(os.environ | self.server_env) if self.server_env else None,
         )
         assert self.process.stdin is not None
         assert self.process.stdout is not None

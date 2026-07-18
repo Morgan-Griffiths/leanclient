@@ -1,10 +1,11 @@
 from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from leanclient.info_tree import parse_info_tree
 from leanclient.single_file_client import SingleFileClient
 
-from .base_client import BaseLeanLSPClient
+from .base_client import BaseLeanLSPClient, ServerOptionValue
 from .file_manager import LSPFileManager
 from .utils import (
     SYMBOL_KIND_MAP,
@@ -42,6 +43,9 @@ class LeanLSPClient(LSPFileManager, BaseLeanLSPClient):
         max_opened_files (int): Maximum number of files to keep open at once. Defaults to 4.
         initial_build (bool): Whether to run `lake build` on initialization. Defaults to False. The Lean LSP server does not require a build to function - it will build dependencies on-demand when files are opened.
         prevent_cache_get (bool): Prevent automatic `lake exe cache get` for mathlib projects. Defaults to False. Useful for tests to avoid repeated cache downloads.
+        server_options (Mapping[str, bool | int | str] | None): Lean options to pass to `lake serve` as `-Dname=value`. These options apply to the entire client. Defaults to None.
+        server_arguments (Sequence[str] | None): Extra Lean server arguments to pass after `lake serve --`, such as `--root=/path/to/modules`. Defaults to None.
+        server_env (Mapping[str, str] | None): Environment additions for the Lean server process, such as an extended `LEAN_PATH`. Defaults to None.
     """
 
     def __init__(
@@ -50,8 +54,19 @@ class LeanLSPClient(LSPFileManager, BaseLeanLSPClient):
         max_opened_files: int = 4,
         initial_build: bool = False,
         prevent_cache_get: bool = False,
+        server_options: Mapping[str, ServerOptionValue] | None = None,
+        server_arguments: Sequence[str] | None = None,
+        server_env: Mapping[str, str] | None = None,
     ):
-        BaseLeanLSPClient.__init__(self, project_path, initial_build, prevent_cache_get)
+        BaseLeanLSPClient.__init__(
+            self,
+            project_path=project_path,
+            initial_build=initial_build,
+            prevent_cache_get=prevent_cache_get,
+            server_options=server_options,
+            server_arguments=server_arguments,
+            server_env=server_env,
+        )
         LSPFileManager.__init__(self, max_opened_files)
 
     def create_file_client(self, file_path: str) -> SingleFileClient:
